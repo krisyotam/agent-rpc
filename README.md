@@ -1,43 +1,144 @@
 # agent-rpc
 
-One Linux/X11 service for Discord Rich Presence across coding apps and terminals. It shows the app name, logo and elapsed time. No bot token, login hooks or application patches are required.
+**Discord Rich Presence for coding agents on Linux and X11.** One Go process follows the desktop app or terminal agent you focus. Your Discord profile shows its name, icon and elapsed time. Prompts, project names, branches and file paths stay off the card.
 
-| Desktop | Terminal |
+For example, start in **T3 Code**, switch to **Claude Code** in a terminal, then open a browser to check the documentation. Discord keeps showing Claude Code while you read. Switch back to T3 Code and its original timer resumes. You can run the service without agent plugins, shell hooks, a Discord bot or an API key.
+
+[Installation](#installation) · [Supported agents](#supported-agents) · [Activity selection](#activity-selection) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting) · [Development](#development)
+
+## Installation
+
+You need a Linux desktop running X11, a window manager that exposes the active window and client list, and the Discord desktop client running as the same user. The browser version of Discord does not provide the local RPC socket. Building from source requires Git and Go 1.23 or newer.
+
+### Build and try it
+
+```sh
+git clone https://github.com/krisyotam/agent-rpc.git
+cd agent-rpc
+go test ./...
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/agent-rpc" .
+"$HOME/.local/bin/agent-rpc"
+```
+
+Leave the command running and focus a supported app for a few seconds. A log line such as `Discord confirmed T3 Code` means the desktop client acknowledged the name and artwork. Check your profile to see the activity. Discord's activity privacy settings control who can see it.
+
+Press **Ctrl+C** to clear the card and exit before starting the background service.
+
+### Start at login with systemd
+
+From the checkout, run the following commands as your desktop user.
+
+```sh
+systemctl --user enable --now "$PWD/agent-rpc.service"
+systemctl --user status agent-rpc
+```
+
+The [user unit](agent-rpc.service) runs `~/.local/bin/agent-rpc` and links to the service file in this checkout. Keep the checkout in place. If you use a different session manager, add the binary to its startup commands instead.
+
+The unit assumes `DISPLAY=:0` and `XAUTHORITY=$HOME/.Xauthority`. If the foreground command works but the service cannot open the display, compare these defaults with your graphical session.
+
+```sh
+printf 'DISPLAY=%s\nXAUTHORITY=%s\n' "$DISPLAY" "$XAUTHORITY"
+systemctl --user edit agent-rpc
+```
+
+In the editor, override only the values that differ. For example, a session on display `:1` with the default authority file needs just these lines.
+
+```ini
+[Service]
+Environment=DISPLAY=:1
+```
+
+Save the override and run `systemctl --user restart agent-rpc`.
+
+## Supported agents
+
+| Agent | Desktop | Terminal |
+| --- | --- | --- |
+| Codex | Codex and the ChatGPT Codex profile | `codex` appears as **Codex CLI** |
+| T3 Code | T3 Code | |
+| Claude | Claude and Claude Code | `claude` appears as **Claude Code** |
+| Grok Bot | Grok Bot and Grok Bot RS | |
+| Grok Build | Grok Build | `grok`, `gork` and versioned Grok binaries appear as **Grok Build CLI** |
+| Cursor | Cursor | `cursor-agent` appears as **Cursor Agent** |
+| OpenCode | OpenCode | `opencode` |
+| Antigravity | Antigravity | `agy` appears as **Antigravity CLI** |
+| Gemini CLI | | `gemini` |
+| Pi | | `pi` |
+| Hermes Agent | | `hermes` or `hermes-agent` |
+| GitHub Copilot CLI | | `copilot` |
+| Qwen Code | | `qwen` or `qwen-code` |
+| ZCode | ZCode | |
+
+These are the detection rules in [agents.go](agents.go). Packaging can change a window class, executable name or launcher path. A ChatGPT window using the Codex profile counts as Codex even during ordinary chats. When an editor retains Cursor's window class, agent-rpc checks the executable and product metadata for the Grok Build name.
+
+### Terminal detection
+
+The service checks the focused terminal's foreground process group. This prevents background Codex servers started by T3 Code from taking over the card. A CLI must be focused at least once before it can appear.
+
+The X11 detector recognizes window classes for st, st-rs, xterm, Alacritty, Kitty, WezTerm, foot, GNOME Terminal, Konsole and Ghostty. It also handles terminals embedded in `tabbed`. Native Wayland windows and agents running on the far end of an SSH connection are outside its view.
+
+For **st-rs**, the service uses protocol v4 to find the active tab and focused pane of each viewed space. Other terminals can share one process across several tabs or windows. If the detector finds different agents and cannot tell which one has focus, it leaves the selection unchanged. A terminal multiplexer can also hide the foreground job.
+
+## Activity selection
+
+1. The service checks X11 focus every 1.5 seconds. A recognized app takes precedence. Switching to an unrelated window keeps the last agent visible.
+2. The timer starts when an agent is first selected. It measures elapsed wall time, including time in other windows. Sessions with the same card name share a timer.
+3. When an agent closes, the most recently selected agent still available takes over. With no focus history, the service prefers T3 Code, then Codex, then another recognized desktop app. It clears the card when no eligible agent remains.
+4. The service waits at least five seconds between card updates. It reconnects automatically when Discord restarts. Restarting agent-rpc resets the timers.
+
+## Privacy
+
+| Where | Data |
 | --- | --- |
-| Codex | Codex CLI |
-| T3 Code | Claude Code |
-| Grok Bot and Grok Bot RS | Grok Build CLI (`grok` or `gork`) |
-| Grok Build | Gemini CLI |
-| Claude and Claude Code | Cursor Agent |
-| Cursor | Antigravity CLI |
-| OpenCode | OpenCode |
-| Antigravity | Pi, Hermes Agent |
-| ZCode | GitHub Copilot CLI, Qwen Code |
+| Local detection | X11 window classes and process IDs, Linux process groups, executable paths and up to 2 KiB of command-line data for candidate processes. The st-rs parser skips title and directory strings. |
+| Discord RPC | A public application ID, the service process ID, a request identifier and the activity. The activity contains the playing type, a fixed agent name, a fixed artwork URL, the image label and a start timestamp. |
+| Local logs | Confirmed agent names, timestamps and connection errors. The systemd journal can retain this history. |
 
-## How it selects a card
+The service does not read chat history or terminal output. It builds each card from a fixed [list of names and images](agents.go). Discord resolves the external images. The service communicates over local Unix sockets.
 
-Focus a supported desktop window or an interactive CLI in a terminal. The most recently focused agent stays visible when you switch to another tool such as a browser. A timer starts on first selection and survives switching away and back. If the selected app closes, the previous open agent takes over. With no detected apps the service clears its card. If Discord closes, it reconnects when Discord returns.
+## Troubleshooting
 
-The service checks focus every 1.5 seconds and spaces updates at least five seconds apart. At startup it prefers T3 Code, then Codex, if another window is focused. CLI sessions must be focused once to qualify. Background app servers do not qualify.
+| Symptom | What to check |
+| --- | --- |
+| No card appears | Start Discord desktop, focus a supported agent and inspect `journalctl --user -u agent-rpc -n 30`. The service waits quietly when no Discord socket is available. |
+| Discord is running but never connects | Run `ls "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/discord-ipc-*`. The service checks sockets numbered 0 through 9. Sandboxed clients may expose their socket in a different directory. |
+| The log confirms a card but friends cannot see it | Check Discord's activity sharing settings. A local acknowledgment confirms that the client accepted the card. |
+| A desktop app is missing | Run `xprop WM_CLASS _NET_WM_PID`, click the window and compare its class with [agents.go](agents.go). |
+| A CLI is missing | Try it in a single local terminal tab without a multiplexer. Check that the interactive agent is in the foreground and that its launcher is recognized. |
+| The wrong app persists | Focus the intended app for at least five seconds. Check for another copy of agent-rpc or a separate presence integration publishing at the same time. |
 
-- Detection uses X11 window classes, foreground process groups and local launcher arguments. The ChatGPT window using the Codex profile counts as Codex even during ordinary chats. For editors with the Cursor window class, the executable and product metadata distinguish Grok Build from Cursor.
-- For st-rs, the service reads protocol v4 state metadata and skips all text fields. It uses the active tab and focused pane of viewed spaces. When several viewed spaces have different agents and the protocol cannot identify the window, it avoids guessing. Other terminals use foreground process groups and cannot always distinguish multiple tabs or panes. Remote SSH jobs are outside the local process tree.
-- Only the fixed names, artwork URLs, playing type and start time are sent in the activity. Discord receives the service PID for local RPC. No project names, terminal output, titles, prompts or command arguments appear on the card. Your Discord activity privacy settings still apply.
+## Update or uninstall
 
-## Install
+To update a service installation, run these commands from the checkout.
 
-Requires Go 1.23 or later to build, an X11 desktop and Discord desktop with a local IPC socket. Run from the checkout. The supplied user unit defaults to display `:0` and `~/.Xauthority`.
+```sh
+git pull --ff-only
+go test ./...
+go build -o "$HOME/.local/bin/agent-rpc" .
+systemctl --user daemon-reload
+systemctl --user restart agent-rpc
+```
+
+To stop the service and turn off automatic startup, run `systemctl --user disable --now agent-rpc`. To uninstall the binary as well, remove `~/.local/bin/agent-rpc`. The checkout is independent of the binary.
+
+## Development
 
 ```sh
 go test ./...
-go build -o "$HOME/.local/bin/agent-rpc" .
-systemctl --user enable --now "$PWD/agent-rpc.service"
+go vet ./...
+AGENT_RPC_TEST_X11=1 go test -count=1 -v -run '^TestX11$'
 ```
 
-Keep the checkout in place while the service is linked. Check the service with `systemctl --user status agent-rpc`. Stop it and turn off autostart with `systemctl --user disable --now agent-rpc`.
+The regular tests cover app detection, foreground jobs, timer transitions, st-rs frames and Discord RPC over an in-memory connection. The optional last command reports what a live X11 session detects. None of these tests publishes a card.
 
-Tests use in-memory RPC connections. For a read-only check against a running X11 desktop, run `AGENT_RPC_TEST_X11=1 go test -v -run '^TestX11$'`. No test publishes a presence.
+To add an agent, extend the artwork table and the relevant matcher in [agents.go](agents.go). Add cases for the expected launcher and a similar process that should be ignored in [agents_test.go](agents_test.go). For a new desktop-only app, include it in the startup fallback order in [session.go](session.go).
 
-## Credits
+## Credits and license
 
-The [Discord RPC protocol](https://docs.discord.com/developers/topics/rpc) carries the activity through a local Unix socket. The public application ID comes from [Agent Discord Presence](https://github.com/LitoMore/agent-discord-presence). Discord resolves external artwork from [Lobe Icons](https://github.com/lobehub/lobe-icons), [Codex RPC](https://github.com/SSHdotCodes/codex-rpc), [T3 Code Discord Presence](https://github.com/arkajyotiadhikary/t3code-discord-presence) and [Discord Coding Status](https://github.com/howznguyen/discord-coding-status). X11 support uses [XGB](https://github.com/jezek/xgb).
+The service uses [XGB](https://github.com/jezek/xgb) for X11 and the [Discord RPC protocol](https://docs.discord.com/developers/topics/rpc) for Rich Presence. It uses the shared public application ID from [Agent Discord Presence](https://github.com/LitoMore/agent-discord-presence).
+
+Artwork links come from [Lobe Icons](https://github.com/lobehub/lobe-icons), [Codex RPC](https://github.com/SSHdotCodes/codex-rpc), [T3 Code Discord Presence](https://github.com/arkajyotiadhikary/t3code-discord-presence) and [Discord Coding Status](https://github.com/howznguyen/discord-coding-status).
+
+The agent-rpc source is available under the [MIT License](LICENSE). Third-party logos and dependencies retain their respective licenses and trademarks.
