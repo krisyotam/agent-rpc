@@ -1,0 +1,15 @@
+[Unit]
+Description=Discord Rich Presence for coding agents
+
+[Service]
+ExecStart=%h/.local/bin/agent-rpc
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=default.target
